@@ -11,6 +11,16 @@ const code = () => Array.from({ length: 5 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ2345
 const me = (k) => localStorage.getItem(k) || (localStorage.setItem(k, uid() + uid()), localStorage.getItem(k));
 const sortP = (a) => a.sort((x, y) => (y.special ? 1 : 0) - (x.special ? 1 : 0) || x.value - y.value || x.label.localeCompare(y.label));
 const list = (P) => sortP(Object.values(P || {}));
+const hash = (s) => {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  h ^= h >>> 16; h = Math.imul(h, 2246822507); h ^= h >>> 13; h = Math.imul(h, 3266489909); h ^= h >>> 16; // trộn kỹ để các tờ cùng loại không dính nhau
+  return h >>> 0;
+};
+const nextRot = (r, sl, won) => {
+  const a = 360 / sl.length, c = (Math.max(0, sl.findIndex((p) => p.id === won.id)) + 0.5) * a + (Math.random() - 0.5) * a * 0.7;
+  return r + 360 * 6 + ((((360 - c - (r % 360)) % 360) + 360) % 360);
+};
 const resize = (f) => new Promise((res) => {
   const r = new FileReader();
   r.onload = () => { const i = new Image(); i.onload = () => {
@@ -32,9 +42,9 @@ function useRoom(id) {
   return room;
 }
 
-async function claim(roomId) {
+async function claim(roomId, force) {
   const s = (await get(ref(db, `rooms/${roomId}/status`))).val();
-  if (s && s !== "open") return "closed";
+  if (!force && s && s !== "open") return "closed";
   let won = null;
   const r = await runTransaction(ref(db, `rooms/${roomId}/prizes`), (cur) => {
     won = null;
@@ -59,21 +69,24 @@ function Decor() {
 function Note({ v, vert }) {
   return <img className="note" src={`/notes/${v}${vert ? "-v" : ""}.webp`} alt={fmt(v)} draggable={false} />;
 }
-function Tile({ p }) {
-  if (p.value && !p.img) return <div className="pocket"><Note v={p.value} vert /></div>;
-  return (<div className="pocket"><div className="gift">{p.img ? <img src={p.img} alt="" /> : <span>🎁</span>}<em>{p.label}</em></div></div>);
+function Tile({ p, tilt = 0 }) {
+  const st = { transform: `rotate(${tilt}deg)` };
+  if (p.value && !p.img) return <div className="pocket" style={st}><Note v={p.value} vert /></div>;
+  return (<div className="pocket" style={st}><div className="gift">{p.img ? <img src={p.img} alt="" /> : <span>🎁</span>}<em>{p.label}</em></div></div>);
 }
 function Special({ p }) {
   return (<div className="special"><div className="ribbon">Đặc biệt</div>
     {p.img ? <img src={p.img} alt="" /> : <span className="big">🎁</span>}<h3>{p.label}</h3></div>);
 }
-function Board({ prizes }) {
+function Board({ prizes, seed = "" }) {
   const l = list(prizes).filter((p) => p.left > 0);
-  const rep = (p, C) => Array.from({ length: p.left }, (_, i) => <C key={p.id + i} p={p} />);
+  const tiles = (arr) => arr.flatMap((p) => Array.from({ length: p.left }, (_, i) => ({ p, k: p.id + i, h: hash(`${seed}|${p.id}|${i}`) })));
+  const sp = tiles(l.filter((p) => p.special));
+  const rest = tiles(l.filter((p) => !p.special)).sort((a, b) => a.h - b.h);
   return (<section className="board">
     <h2>Bốc Thăm Lì Xì</h2>
-    {l.some((p) => p.special) && <div className="featured">{l.filter((p) => p.special).flatMap((p) => rep(p, Special))}</div>}
-    <div className="grid">{l.filter((p) => !p.special).flatMap((p) => rep(p, Tile))}</div>
+    {sp.length > 0 && <div className="featured">{sp.map(({ p, k }) => <Special key={k} p={p} />)}</div>}
+    <div className="grid">{rest.map(({ p, k, h }) => <Tile key={k} p={p} tilt={((h >>> 5) % 7) - 3} />)}</div>
     {!l.length && <p className="empty">Bảng thưởng đã hết quà 🎊</p>}
   </section>);
 }
@@ -92,6 +105,15 @@ function Wheel({ slices, rot, spinning }) {
       <circle cx="150" cy="150" r="22" fill="#fff3d6" stroke="#ffb000" strokeWidth="5" />
       <text x="150" y="150" dy=".35em" textAnchor="middle" fontSize="20">🧧</text>
     </svg></div>);
+}
+function Win({ name, prize, children }) {
+  return (<div className="win">
+    <div className="confetti" aria-hidden>{Array.from({ length: 30 }, (_, i) => <i key={i} style={{ left: `${(i * 37) % 100}%`, animationDelay: `${(i % 7) * 0.15}s`, background: ["#ffd75e", "#e63950", "#fff3d6", "#ffb000"][i % 4] }} />)}</div>
+    <p className="congrats">🎉 Chúc mừng {name}!</p>
+    {prize.value && !prize.img ? <div className="winNote"><Note v={prize.value} /></div> : prize.img ? <img className="winImg" src={prize.img} alt="" /> : <span className="big">🎁</span>}
+    <h2 className="prizeName">{prize.label}</h2>
+    <p>Chúc bạn năm mới an khang thịnh vượng!</p>
+    {children}</div>);
 }
 function Modal({ children, onClose }) {
   return (<div className="overlay" onClick={onClose}><div className="modal" onClick={(e) => e.stopPropagation()}>{children}</div></div>);
@@ -146,6 +168,53 @@ function Setup({ id, room, locked }) {
     <div className="card"><h3>Số lượt quay mỗi người</h3><Step val={room.spins || 1} on={(v) => update(ref(db, `rooms/${id}`), { spins: Math.max(1, v) })} /></div>
   </fieldset>);
 }
+function ProxySpin({ id, room, st }) {
+  const [open, setOpen] = useState(false), [slices, setSlices] = useState([]), [name, setName] = useState("");
+  const [rot, setRot] = useState(0), [busy, setBusy] = useState(false), [res, setRes] = useState(null), [hk, setHk] = useState(null), [err, setErr] = useState("");
+  useEffect(() => { // dọn lượt quay hộ bị dở dang (ví dụ lỡ tải lại trang giữa chừng)
+    Object.entries(room.history || {}).forEach(([k, h]) => { if (h.byHost && h.revealed === false) update(ref(db, `rooms/${id}/history/${k}`), { revealed: true }); });
+  }, []);
+  const avail = list(room.prizes).filter((p) => p.left > 0);
+  const can = (st === "open" || st === "paused") && avail.length > 0;
+  const done = Object.values(room.history || {}).filter((h) => h.byHost && h.revealed !== false).sort((a, b) => b.at - a.at);
+  const start = () => { setSlices(avail); setName(""); setRes(null); setErr(""); setOpen(true); };
+  const spin = async () => {
+    setBusy(true); setErr("");
+    const sl = slices, won = await claim(id, true);
+    if (!won) { setBusy(false); setErr("Đã hết quà."); return; }
+    setHk(push(ref(db, `rooms/${id}/history`), { pid: "host", name: name.trim(), label: won.label, value: won.value || 0, prizeId: won.id, special: !!won.special, byHost: true, revealed: false, at: Date.now() }).key);
+    setRot((r) => nextRot(r, sl, won));
+    setTimeout(() => { setRes(won); setBusy(false); }, 5300);
+  };
+  const next = (keepOpen) => {
+    if (hk) update(ref(db, `rooms/${id}/history/${hk}`), { revealed: true });
+    setHk(null); setRes(null); setName(""); setSlices(avail); setOpen(keepOpen);
+  };
+  return (<div className="stack">
+    <div className="card"><h3>Quay hộ người chơi</h3>
+      <p>Dành cho người không có điện thoại: bấm Quay ngay, nhập tên rồi quay. Kết quả được ghi vào Lịch sử và tự trừ phần thưởng.</p>
+      <button className="btn big" disabled={!can} onClick={start}>🎡 Quay ngay</button>
+      {!can && <small>{st === "waiting" ? "Hãy bấm ▶ Bắt đầu ở thanh trên trước." : st === "ended" ? "Phòng đã kết thúc." : "Đã hết phần thưởng."}</small>}</div>
+    <div className="card"><h3>Đã quay hộ ({done.length})</h3>
+      {!done.length && <p>Chưa có ai.</p>}
+      {done.map((h, i) => <div className="row" key={i}><b>{h.name}</b><span className="tag">{h.label}</span></div>)}</div>
+    {open && <Modal onClose={() => !busy && !res && setOpen(false)}>
+      {!res ? (<>
+        <h2 className="logo sm">Quay hộ</h2>
+        {slices.length ? (<>
+          <input className="inp" autoFocus placeholder="Nhập tên người chơi" value={name} disabled={busy} onChange={(e) => setName(e.target.value)} />
+          <Wheel slices={slices} rot={rot} spinning={busy} />
+          {err && <p className="err">{err}</p>}
+          <button className="btn big" disabled={busy || !name.trim()} onClick={spin}>{busy ? "Đang quay…" : "QUAY!"}</button>
+        </>) : <p className="empty">Đã hết phần thưởng 🎊</p>}
+        {!busy && <button className="link" onClick={() => setOpen(false)}>Đóng</button>}
+      </>) : (<Win name={name} prize={res}>
+        <button className="btn big" onClick={() => next(true)}>Quay cho người tiếp theo</button>
+        <button className="link" onClick={() => next(false)}>Xong</button>
+      </Win>)}
+    </Modal>}
+  </div>);
+}
 function Host({ id }) {
   const room = useRoom(id);
   const [tab, setTab] = useState("setup");
@@ -171,13 +240,14 @@ function Host({ id }) {
       {st === "ended" && <button className="btn sm" onClick={() => setSt("paused")}>↻ Mở lại</button>}
       {st === "waiting" && <small className="hint">Người chơi chỉ vào được sau khi bạn bấm Bắt đầu.</small>}
     </div>
-    <nav className="tabs">{[["setup", "Thiết lập"], ["board", "Bảng thưởng"], ["hist", "Lịch sử"], ["left", "Còn lại"]].map(([k, t]) => (
+    <nav className="tabs">{[["setup", "Thiết lập"], ["board", "Bảng thưởng"], ["proxy", "Quay hộ"], ["hist", "Lịch sử"], ["left", "Còn lại"]].map(([k, t]) => (
       <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{t}</button>))}</nav>
     {tab === "setup" && <Setup id={id} room={room} locked={st === "open"} />}
-    {tab === "board" && <Board prizes={room.prizes} />}
+    {tab === "board" && <Board prizes={room.prizes} seed={id} />}
+    {tab === "proxy" && <ProxySpin id={id} room={room} st={st} />}
     {tab === "hist" && <div className="card"><h3>{hist.length} lượt đã quay</h3>
       {!hist.length && <p>Chưa có ai quay.</p>}
-      {hist.map((h, i) => (<div className="row" key={i}><b>{h.name}</b><span className="grow">nhận được</span><span className="tag">{h.revealed === false ? "Đang quay…" : h.label}</span>
+      {hist.map((h, i) => (<div className="row" key={i}><b>{h.name}{h.byHost && " (hộ)"}</b><span className="grow">nhận được</span><span className="tag">{h.revealed === false ? "Đang quay…" : h.label}</span>
         <small>{new Date(h.at).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</small></div>))}</div>}
     {tab === "left" && <div className="card"><h3>Còn {left}/{tot} phần thưởng</h3>
       {ps.map((p) => (<div className="bar" key={p.id}><div><b>{p.label}{p.special && " ⭐"}</b><span>{p.left}/{p.qty}</span></div>
@@ -221,8 +291,7 @@ function Player({ id }) {
     if (won === "closed") { setBusy(false); setErr(stMsg); return; }
     if (!won) { setBusy(false); setErr("Rất tiếc, đã hết quà."); return; }
     setHkey(push(ref(db, `rooms/${id}/history`), { pid, name, label: won.label, value: won.value || 0, prizeId: won.id, special: !!won.special, revealed: false, at: Date.now() }).key);
-    const a = 360 / sl.length, c = (Math.max(0, sl.findIndex((p) => p.id === won.id)) + 0.5) * a + (Math.random() - 0.5) * a * 0.7;
-    setRot((r) => r + 360 * 6 + ((((360 - c - (r % 360)) % 360) + 360) % 360));
+    setRot((r) => nextRot(r, sl, won));
     setTimeout(() => { setResult(won); setBusy(false); }, 5300);
   };
   const head = <header className="hi"><h1 className="logo sm">Lì Xì May Mắn</h1><p>Xin chào <b>{name}</b> · Phòng {id}</p></header>;
@@ -234,13 +303,7 @@ function Player({ id }) {
       {(err || st !== "open") && <p className="err">{err || stMsg}</p>}
       <button className="btn big" disabled={busy || st !== "open"} onClick={spin}>{busy ? "Đang quay…" : "QUAY!"}</button>
       {!busy && <button className="link" onClick={close}>Đóng</button>}
-    </>) : (<div className="win">
-      <div className="confetti" aria-hidden>{Array.from({ length: 30 }, (_, i) => <i key={i} style={{ left: `${(i * 37) % 100}%`, animationDelay: `${(i % 7) * 0.15}s`, background: ["#ffd75e", "#e63950", "#fff3d6", "#ffb000"][i % 4] }} />)}</div>
-      <p className="congrats">🎉 Chúc mừng {name}!</p>
-      {winPrize.value && !winPrize.img ? <div className="winNote"><Note v={winPrize.value} /></div> : winPrize.img ? <img className="winImg" src={winPrize.img} alt="" /> : <span className="big">🎁</span>}
-      <h2 className="prizeName">{winPrize.label}</h2>
-      <p>Chúc bạn năm mới an khang thịnh vượng!</p>
-      <button className="btn big" onClick={collect}>Nhận lộc 🧧</button></div>)}
+    </>) : (<Win name={name} prize={winPrize}><button className="btn big" onClick={collect}>Nhận lộc 🧧</button></Win>)}
   </Modal>);
 
   if (st === "waiting") return (<main className="wrap narrow">{head}
@@ -248,7 +311,7 @@ function Player({ id }) {
   if (st === "ended") return (<main className="wrap narrow">{head}
     <div className="card wait"><h3>Chương trình đã kết thúc 🎊</h3><p>Cảm ơn bạn đã tham gia. Chúc bạn năm mới vạn sự như ý!</p></div>{mineBox}{modal}</main>);
   return (<main className="wrap">{head}
-    <Board prizes={snap || room.prizes} />{mineBox}
+    <Board prizes={snap || room.prizes} seed={id} />{mineBox}
     <div className="dock">{canSpin
       ? <button className="btn big" onClick={() => { setSnap(room.prizes); setSlices(avail); setResult(null); setErr(""); }}>🎡 Quay lì xì</button>
       : <div className="note2">{st === "paused" ? "⏸ Chủ phòng đang tạm dừng, bạn đợi chút nhé" : avail.length ? "Bạn đã dùng hết lượt quay 🧧" : "Đã hết phần thưởng"}</div>}</div>
